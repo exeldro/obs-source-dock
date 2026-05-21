@@ -36,6 +36,7 @@ SourceDockSettingsDialog::SourceDockSettingsDialog(QMainWindow *parent)
 	  sceneItemsCheckBox(new QCheckBox()),
 	  propertiesCheckBox(new QCheckBox()),
 	  filtersCheckBox(new QCheckBox()),
+	  transformCheckBox(new QCheckBox()),
 	  textInputCheckBox(new QCheckBox())
 {
 	int idx = 0;
@@ -75,6 +76,9 @@ SourceDockSettingsDialog::SourceDockSettingsDialog(QMainWindow *parent)
 	label->setStyleSheet("font-weight: bold;");
 	mainLayout->addWidget(label, 0, idx++, Qt::AlignCenter);
 	label = new VerticalLabel(QT_UTF8(obs_module_text("Filters")));
+	label->setStyleSheet("font-weight: bold;");
+	mainLayout->addWidget(label, 0, idx++, Qt::AlignCenter);
+	label = new VerticalLabel(QT_UTF8(obs_module_text("Transform")));
 	label->setStyleSheet("font-weight: bold;");
 	mainLayout->addWidget(label, 0, idx++, Qt::AlignCenter);
 	label = new VerticalLabel(QT_UTF8(obs_module_text("TextInput")));
@@ -135,6 +139,8 @@ SourceDockSettingsDialog::SourceDockSettingsDialog(QMainWindow *parent)
 	mainLayout->addWidget(propertiesCheckBox, 1, idx++);
 
 	mainLayout->addWidget(filtersCheckBox, 1, idx++);
+
+	mainLayout->addWidget(transformCheckBox, 1, idx++);
 
 	mainLayout->addWidget(textInputCheckBox, 1, idx++);
 
@@ -305,6 +311,8 @@ void SourceDockSettingsDialog::AddClicked()
 		tmp->EnableProperties();
 	if (filtersCheckBox->isChecked())
 		tmp->EnableFilters();
+	if (transformCheckBox->isChecked())
+		tmp->EnableTransform();
 	if (textInputCheckBox->isChecked())
 		tmp->EnableTextInput();
 	if (sceneItemsCheckBox->isChecked())
@@ -528,6 +536,23 @@ void SourceDockSettingsDialog::RefreshTable()
 					checkBox->setChecked(false);
 			} else {
 				dock->DisableFilters();
+			}
+		});
+		mainLayout->addWidget(checkBox, row, col++);
+
+		checkBox = new QCheckBox;
+		checkBox->setChecked(dock->TransformEnabled());
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+		connect(checkBox, &QCheckBox::checkStateChanged, [checkBox, dock]() {
+#else
+		connect(checkBox, &QCheckBox::stateChanged, [checkBox, dock]() {
+#endif
+			if (checkBox->isChecked()) {
+				dock->EnableTransform();
+				if (!dock->TransformEnabled())
+					checkBox->setChecked(false);
+			} else {
+				dock->DisableTransform();
 			}
 		});
 		mainLayout->addWidget(checkBox, row, col++);
