@@ -7,6 +7,7 @@
 #include <QPlainTextEdit>
 #include <QScrollArea>
 #include <memory>
+#include <set>
 #include <vector>
 
 #include "obs.h"
@@ -20,6 +21,12 @@
 
 class OBSPropertiesView;
 class FilterCollapsibleSection;
+class AlignmentSelector;
+class QDoubleSpinBox;
+class QSpinBox;
+class QComboBox;
+class QPushButton;
+class QTimer;
 
 #define SHOW_PREVIEW 1
 #define SHOW_AUDIO 2
@@ -102,14 +109,43 @@ private:
 	bool showTimeRemaining = true;
 	QWidget *volControl = nullptr;
 	bool switch_scene_enabled = false;
+	bool propertiesEnabled_ = false;
+	bool filtersEnabled_ = false;
+	bool transformEnabled_ = false;
+	QWidget *transformWidget_ = nullptr;
+	QDoubleSpinBox *xformPosX_ = nullptr, *xformPosY_ = nullptr;
+	QDoubleSpinBox *xformSizeX_ = nullptr, *xformSizeY_ = nullptr;
+	QDoubleSpinBox *xformRot_ = nullptr;
+	AlignmentSelector *xformAlign_ = nullptr;
+	QComboBox *xformBoundsType_ = nullptr;
+	AlignmentSelector *xformBoundsAlign_ = nullptr;
+	QDoubleSpinBox *xformBoundsX_ = nullptr, *xformBoundsY_ = nullptr;
+	QCheckBox *xformCropToBounds_ = nullptr;
+	QSpinBox *xformCropL_ = nullptr, *xformCropR_ = nullptr;
+	QSpinBox *xformCropT_ = nullptr, *xformCropB_ = nullptr;
+	obs_sceneitem_t *xformItem_ = nullptr;
+	bool xformIgnoreChange_ = false;
+	QTimer *xformTimer_ = nullptr;
+	OBSSignal xformSignal_;
+	OBSSignal xformRemovedSignal_;
+	obs_transform_info copiedXformInfo;
+	obs_sceneitem_crop copiedCropInfo;
+	bool hasCopiedXform = false;
 	QFrame *activeFrame = nullptr;
 	QLabel *activeLabel = nullptr;
 	QWidget *sceneItems = nullptr;
 	QScrollArea *sceneItemsScrollArea = nullptr;
 	OBSPropertiesView *propertiesView = nullptr;
+	QWidget *filtersPanel = nullptr;
 	QScrollArea *filtersScroll = nullptr;
 	QWidget *filtersContainer = nullptr;
 	QVBoxLayout *filtersLayout = nullptr;
+	QPushButton *addFilterButton = nullptr;
+	QPushButton *removeFilterButton = nullptr;
+	QPushButton *moveFilterUpButton = nullptr;
+	QPushButton *moveFilterDownButton = nullptr;
+	OBSSource selectedFilter;
+	std::set<obs_source_t *> collapsedFilters;
 
 	struct FilterEntry {
 		OBSSource filter;
@@ -117,6 +153,7 @@ private:
 		OBSPropertiesView *view = nullptr;
 		OBSSignal renameSig;
 		OBSSignal updateSig;
+		OBSSignal enableSig;
 	};
 	std::vector<FilterEntry> filterEntries;
 	OBSSignal filterAddSig;
@@ -142,9 +179,16 @@ private:
 	static void OnFilterListChanged(void *data, calldata_t *params);
 	static bool AddSceneItem(obs_scene_t *scene, obs_sceneitem_t *item, void *data);
 	static bool GetSceneItemCount(obs_scene_t *scene, obs_sceneitem_t *item, void *data);
+	static void OnXformItemTransform(void *data, calldata_t *params);
+	static void OnXformItemRemove(void *data, calldata_t *params);
 
 	void RebuildFilterSections();
 	void ClearFilterSections();
+	void CreateFiltersWidget();
+	void ShowAddFilterMenu();
+	void SelectFilter(obs_source_t *filter);
+	void MoveSelectedFilter(bool up);
+	void UpdateFilterToolbar();
 	bool GetSourceRelativeXY(int mouseX, int mouseY, int &x, int &y);
 
 	bool HandleMouseClickEvent(QMouseEvent *event);
@@ -152,6 +196,17 @@ private:
 	bool HandleMouseWheelEvent(QWheelEvent *event);
 	bool HandleFocusEvent(QFocusEvent *event);
 	bool HandleKeyEvent(QKeyEvent *event);
+
+	obs_sceneitem_t *FindXformItem();
+	void LoadXformFromItem();
+	void ApplyXformFromUI();
+	void ApplyCropFromUI();
+	void XformBoundsTypeChanged(int index);
+	void XformAlignChanged(int index);
+	void SetXformSignalsBlocked(bool blocked);
+	void ConnectXformSignals(obs_sceneitem_t *item);
+	void DisconnectXformSignals();
+	void CheckXformItem();
 
 	OBSEventFilter *BuildEventFilter();
 
@@ -217,6 +272,10 @@ public:
 	void EnableFilters();
 	void DisableFilters();
 	bool FiltersEnabled();
+
+	void EnableTransform();
+	void DisableTransform();
+	bool TransformEnabled();
 
 	void EnableTextInput();
 	void DisableTextInput();

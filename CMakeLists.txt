@@ -62,6 +62,7 @@ target_sources(${PROJECT_NAME} PRIVATE
 	media-slider.cpp
 	volume-meter.cpp
 	slider-absoluteset-style.cpp
+	alignment-selector.cpp
 	source-dock.hpp
 	source-dock-settings.hpp
 	qt-display.hpp
@@ -69,6 +70,7 @@ target_sources(${PROJECT_NAME} PRIVATE
 	media-slider.hpp
 	volume-meter.hpp
 	slider-absoluteset-style.hpp
+	alignment-selector.hpp
 	version.h)
 
 if(BUILD_OUT_OF_TREE)
