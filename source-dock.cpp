@@ -9,11 +9,15 @@
 #include <QWindow>
 #include <QScreen>
 #include <QVBoxLayout>
+#include <QHBoxLayout>
 #include <QScrollArea>
 #include <QSplitter>
 #include <QFont>
+#include <QPainter>
 #include <QFontDialog>
 #include <QColorDialog>
+#include <QTimer>
+#include <QMouseEvent>
 
 #include "media-control.hpp"
 #include "source-dock-settings.hpp"
@@ -88,6 +92,7 @@ static void frontend_save_load(obs_data_t *save_data, bool saving, void *)
 			obs_data_set_double(dock, "zoom", it->GetZoom());
 			obs_data_set_double(dock, "scrollx", it->GetScrollX());
 			obs_data_set_double(dock, "scrolly", it->GetScrollY());
+			obs_data_set_bool(dock, "collapsed", it->IsCollapsed());
 			obs_data_array_push_back(docks, dock);
 			obs_data_release(dock);
 		}
@@ -205,6 +210,7 @@ static void frontend_save_load(obs_data_t *save_data, bool saving, void *)
 						continue;
 					}
 					source_docks.push_back(tmp);
+					tmp->SetupDockCollapse();
 					const auto d = static_cast<QDockWidget *>(tmp->parentWidget());
 
 					if (obs_data_get_bool(dock, "hidden"))
@@ -231,6 +237,8 @@ static void frontend_save_load(obs_data_t *save_data, bool saving, void *)
 					tmp->SetZoom(obs_data_get_double(dock, "zoom"));
 					tmp->SetScrollX(obs_data_get_double(dock, "scrollx"));
 					tmp->SetScrollY(obs_data_get_double(dock, "scrolly"));
+					if (obs_data_get_bool(dock, "collapsed"))
+						tmp->SetCollapsed(true);
 					obs_data_release(dock);
 				}
 				obs_data_array_release(docks);
@@ -568,6 +576,185 @@ SourceDock::~SourceDock()
 	DisableMediaControls();
 	DisablePreview();
 	obs_data_release(textInputCustomStyle);
+}
+
+// --- Title bar: right-click to collapse ---
+
+void SourceDock::SetupDockCollapse()
+{
+	QTimer::singleShot(150, this, [this]() {
+		QDockWidget *dockWidget = qobject_cast<QDockWidget *>(parentWidget());
+		if (!dockWidget)
+			return;
+
+		auto *customTitleBar = new QWidget;
+		customTitleBar->setObjectName(QStringLiteral("dockTitleBar"));
+		customTitleBar->setFixedHeight(26);
+		customTitleBar->setStyleSheet(
+			"QWidget#dockTitleBar {"
+			"  background-color: #2d2d2d;"
+			"  border-bottom: 1px solid #444444;"
+			"}"
+		);
+
+		buildExpandedContent(customTitleBar, dockWidget);
+
+		customTitleBar->setContextMenuPolicy(Qt::CustomContextMenu);
+		connect(customTitleBar, &QWidget::customContextMenuRequested,
+			this, &SourceDock::ToggleCollapse);
+
+		dockWidget->setTitleBarWidget(customTitleBar);
+		titleBarWidget = customTitleBar;
+
+		if (collapsed)
+			UpdateCollapseState();
+	});
+}
+
+void SourceDock::buildExpandedContent(QWidget *titleBar, QDockWidget *dockWidget)
+{
+	if (titleBar->layout()) {
+		QLayoutItem *item;
+		while ((item = titleBar->layout()->takeAt(0)) != nullptr) {
+			if (item->widget()) {
+				item->widget()->setParent(nullptr);
+				delete item->widget();
+			}
+			delete item;
+		}
+		delete titleBar->layout();
+	}
+
+	titleBar->setFixedHeight(26);
+	titleBar->setMaximumWidth(16777215);
+	titleBar->setStyleSheet(
+		"QWidget#dockTitleBar { background-color: #2d2d2d; border-bottom: 1px solid #444444; }"
+	);
+
+	auto *lay = new QHBoxLayout(titleBar);
+	lay->setContentsMargins(6, 2, 4, 2);
+	lay->setSpacing(2);
+
+	titleLabel = new QLabel;
+	titleLabel->setObjectName(QStringLiteral("dockTitleLabel"));
+	titleLabel->setStyleSheet("color: #dddddd; font-size: 11px; font-weight: bold; background: none;");
+	titleLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+	titleLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+	if (source)
+		titleLabel->setText(QString::fromUtf8(obs_source_get_name(source)));
+	else
+		titleLabel->setText(windowTitle());
+
+	undockButton = new QPushButton;
+	undockButton->setObjectName(QStringLiteral("undockButton"));
+	undockButton->setFixedSize(20, 20);
+	undockButton->setFlat(true);
+	undockButton->setText(QString::fromUtf8("\u25A0"));
+	undockButton->setToolTip(QString::fromUtf8("Desacoplar"));
+	undockButton->setStyleSheet(
+		"QPushButton { background: none; color: #999999; border: none; font-size: 12px; }"
+		"QPushButton:hover { color: #ffffff; }"
+	);
+	connect(undockButton, &QAbstractButton::clicked, [dockWidget]() {
+		dockWidget->setFloating(!dockWidget->isFloating());
+	});
+
+	closeButton = new QPushButton;
+	closeButton->setObjectName(QStringLiteral("closeButton"));
+	closeButton->setFixedSize(20, 20);
+	closeButton->setFlat(true);
+	closeButton->setText(QString::fromUtf8("\u2715"));
+	closeButton->setToolTip(QString::fromUtf8("Cerrar"));
+	closeButton->setStyleSheet(
+		"QPushButton { background: none; color: #999999; border: none; font-size: 12px; }"
+		"QPushButton:hover { color: #ff5555; }"
+	);
+	connect(closeButton, &QAbstractButton::clicked, [dockWidget]() {
+		dockWidget->close();
+	});
+
+	lay->addWidget(titleLabel);
+	lay->addWidget(undockButton);
+	lay->addWidget(closeButton);
+}
+
+void SourceDock::UpdateCollapseState()
+{
+	QDockWidget *dockWidget = qobject_cast<QDockWidget *>(parentWidget());
+	if (!dockWidget)
+		return;
+
+	if (!titleBarWidget)
+		return;
+
+	if (collapsed) {
+		// Clear title bar content
+		if (titleBarWidget->layout()) {
+			QLayoutItem *item;
+			while ((item = titleBarWidget->layout()->takeAt(0)) != nullptr) {
+				if (item->widget()) {
+					item->widget()->setParent(nullptr);
+					delete item->widget();
+				}
+				delete item;
+			}
+			delete titleBarWidget->layout();
+		}
+
+		// Restyle as collapsed bar with full height for vertical text
+		titleBarWidget->setMaximumHeight(16777215);
+		titleBarWidget->setMinimumHeight(0);
+		titleBarWidget->setStyleSheet("background-color: #3a6ea5;");
+
+		// Add vertical text
+		QString name = source ? QString::fromUtf8(obs_source_get_name(source)) : windowTitle();
+		QString verticalHtml;
+		for (int i = name.length() - 1; i >= 0; i--) {
+			verticalHtml += QString(name[i]).toHtmlEscaped();
+			if (i > 0) verticalHtml += "<br>";
+		}
+
+		auto *nameLabel = new QLabel(titleBarWidget);
+		nameLabel->setStyleSheet("color: #ffffff; font-size: 9px; font-weight: bold; background: none; border: none; padding: 0px; margin: 0px;");
+		nameLabel->setAlignment(Qt::AlignHCenter | Qt::AlignVCenter);
+		nameLabel->setText(verticalHtml);
+
+		auto *vlay = new QVBoxLayout(titleBarWidget);
+		vlay->setContentsMargins(0, 0, 0, 0);
+		vlay->setSpacing(0);
+		vlay->addWidget(nameLabel);
+
+		// Hide splitter children
+		for (int i = 0; i < count(); i++)
+			widget(i)->hide();
+
+		dockWidget->setMinimumWidth(30);
+		dockWidget->setMaximumWidth(30);
+
+	} else {
+		buildExpandedContent(titleBarWidget, dockWidget);
+
+		// Show splitter children
+		for (int i = 0; i < count(); i++)
+			widget(i)->show();
+
+		dockWidget->setMinimumWidth(200);
+		dockWidget->setMaximumWidth(16777215);
+	}
+}
+
+void SourceDock::SetCollapsed(bool collapse)
+{
+	if (collapsed == collapse)
+		return;
+	collapsed = collapse;
+	UpdateCollapseState();
+}
+
+void SourceDock::ToggleCollapse()
+{
+	collapsed = !collapsed;
+	UpdateCollapseState();
 }
 
 static inline void GetScaleAndCenterPos(int baseCX, int baseCY, int windowCX, int windowCY, int &x, int &y, float &scale)
@@ -2171,6 +2358,9 @@ void SourceDock::SetSource(const OBSSource source_)
 	}
 
 	source = source_;
+
+	// Update collapse header label
+	UpdateCollapseState();
 
 	UpdateVolControls();
 	ActiveChanged();

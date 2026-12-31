@@ -11,6 +11,8 @@
 #include "obs.h"
 #include <obs-frontend-api.h>
 #include <QSplitter>
+#include <QPushButton>
+#include <QLabel>
 
 #include "media-control.hpp"
 #include "obs.hpp"
@@ -86,6 +88,13 @@ private:
 	int scrollingFromY = 0;
 	bool selected;
 
+	// Collapse (vMix-style)
+	bool collapsed = false;
+	QWidget *titleBarWidget = nullptr;
+	QLabel *titleLabel = nullptr;
+	QPushButton *undockButton = nullptr;
+	QPushButton *closeButton = nullptr;
+
 	OBSQTDisplay *preview = nullptr;
 	VolumeMeter *volMeter = nullptr;
 	QWidget *volMeterWidget = nullptr;
@@ -147,6 +156,10 @@ private slots:
 public:
 	SourceDock(QString name, bool selected, QWidget *parent = nullptr);
 	~SourceDock();
+
+	void SetupDockCollapse();
+	void UpdateCollapseState();
+	void buildExpandedContent(QWidget *titleBar, QDockWidget *dockWidget);
 
 	void SetSource(const OBSSource source_);
 	OBSSource GetSource();
@@ -210,6 +223,10 @@ public:
 	void SetScrollX(float scroll);
 	float GetScrollY() { return scrollY; }
 	void SetScrollY(float scroll);
+
+	bool IsCollapsed() { return collapsed; }
+	void SetCollapsed(bool collapse);
+	void ToggleCollapse();
 
 	QByteArray saveSplitState();
 	bool restoreSplitState(const QByteArray &splitState);
