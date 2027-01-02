@@ -26,6 +26,7 @@ class SourceDockSettingsDialog : public QDialog {
 	QCheckBox *sceneItemsCheckBox;
 	QCheckBox *propertiesCheckBox;
 	QCheckBox *filtersCheckBox;
+	QCheckBox *transformCheckBox;
 	QCheckBox *textInputCheckBox;
 
 	int selectBoxColumn;

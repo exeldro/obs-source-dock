@@ -5,6 +5,8 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QPushButton>
+#include <QSizePolicy>
+#include <QToolButton>
 #include <QWidgetAction>
 #include <QWindow>
 #include <QScreen>
@@ -14,7 +16,17 @@
 #include <QFont>
 #include <QFontDialog>
 #include <QColorDialog>
+#include <QDoubleSpinBox>
+#include <QSpinBox>
+#include <QComboBox>
+#include <QFrame>
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QTimer>
 
+#include "properties-view.hpp"
+
+#include "alignment-selector.hpp"
 #include "media-control.hpp"
 #include "source-dock-settings.hpp"
 #include "version.h"
@@ -67,6 +79,7 @@ static void frontend_save_load(obs_data_t *save_data, bool saving, void *)
 			obs_data_set_bool(dock, "sceneitems", it->SceneItemsEnabled());
 			obs_data_set_bool(dock, "properties", it->PropertiesEnabled());
 			obs_data_set_bool(dock, "filters", it->FiltersEnabled());
+			obs_data_set_bool(dock, "transform", it->TransformEnabled());
 			obs_data_set_bool(dock, "textinput", it->TextInputEnabled());
 			auto st = it->GetCustomTextInputStyle();
 			if (st)
@@ -192,6 +205,8 @@ static void frontend_save_load(obs_data_t *save_data, bool saving, void *)
 						tmp->EnableProperties();
 					if (obs_data_get_bool(dock, "filters"))
 						tmp->EnableFilters();
+					if (obs_data_get_bool(dock, "transform"))
+						tmp->EnableTransform();
 					if (obs_data_get_bool(dock, "sceneitems"))
 						tmp->EnableSceneItems();
 					if (obs_data_get_bool(dock, "textinput"))
@@ -353,7 +368,7 @@ void update_active(void *param)
 		const char *scene_name = obs_source_get_name(dsk);
 		for (auto &i : source_active) {
 			auto *sn = obs_source_get_name(i.first);
-			if (strcmp(sn, scene_name) == 0) {
+			if (sn && scene_name && strcmp(sn, scene_name) == 0) {
 				i.second = ACTIVE_DOWNSTREAM_KEYER;
 				break;
 			}
@@ -368,7 +383,7 @@ void update_active(void *param)
 					return;
 				for (auto &i : *m) {
 					auto *sn = obs_source_get_name(i.first);
-					if (strcmp(sn, child_name) == 0) {
+					if (sn && strcmp(sn, child_name) == 0) {
 						i.second = ACTIVE_DOWNSTREAM_KEYER;
 						break;
 					}
@@ -382,7 +397,7 @@ void update_active(void *param)
 		const char *scene_name = obs_source_get_name(program);
 		for (auto &i : source_active) {
 			auto *sn = obs_source_get_name(i.first);
-			if (strcmp(sn, scene_name) == 0) {
+			if (sn && scene_name && strcmp(sn, scene_name) == 0) {
 				i.second = ACTIVE_PROGRAM;
 				break;
 			}
@@ -397,7 +412,7 @@ void update_active(void *param)
 					return;
 				for (auto &i : *m) {
 					auto *sn = obs_source_get_name(i.first);
-					if (strcmp(sn, child_name) == 0) {
+					if (sn && strcmp(sn, child_name) == 0) {
 						i.second = ACTIVE_PROGRAM;
 						break;
 					}
@@ -537,6 +552,70 @@ MODULE_EXPORT const char *obs_module_name(void)
 	return obs_module_text("SourceDock");
 }
 
+namespace {
+
+const uint32_t xformAlignMap[] = {
+	OBS_ALIGN_TOP | OBS_ALIGN_LEFT,
+	OBS_ALIGN_TOP,
+	OBS_ALIGN_TOP | OBS_ALIGN_RIGHT,
+	OBS_ALIGN_LEFT,
+	OBS_ALIGN_CENTER,
+	OBS_ALIGN_RIGHT,
+	OBS_ALIGN_BOTTOM | OBS_ALIGN_LEFT,
+	OBS_ALIGN_BOTTOM,
+	OBS_ALIGN_BOTTOM | OBS_ALIGN_RIGHT};
+
+int xformAlignToIndex(uint32_t align)
+{
+	for (int i = 0; i < 9; ++i)
+		if (xformAlignMap[i] == align)
+			return i;
+	return 4;
+}
+
+void XformGetBox(obs_sceneitem_t *item, vec3 &tl, vec3 &br)
+{
+	matrix4 boxTransform;
+	obs_sceneitem_get_box_transform(item, &boxTransform);
+
+	vec3_set(&tl, M_INFINITE, M_INFINITE, 0.0f);
+	vec3_set(&br, -M_INFINITE, -M_INFINITE, 0.0f);
+
+	auto getMinPos = [&](float x, float y) {
+		vec3 pos;
+		vec3_set(&pos, x, y, 0.0f);
+		vec3_transform(&pos, &pos, &boxTransform);
+		vec3_min(&tl, &tl, &pos);
+		vec3_max(&br, &br, &pos);
+	};
+
+	getMinPos(0.0f, 0.0f);
+	getMinPos(1.0f, 0.0f);
+	getMinPos(0.0f, 1.0f);
+	getMinPos(1.0f, 1.0f);
+}
+
+vec3 XformGetTL(obs_sceneitem_t *item)
+{
+	vec3 tl, br;
+	XformGetBox(item, tl, br);
+	return tl;
+}
+
+void XformSetTL(obs_sceneitem_t *item, const vec3 &tl)
+{
+	vec3 newTL;
+	vec2 pos;
+
+	obs_sceneitem_get_pos(item, &pos);
+	newTL = XformGetTL(item);
+	pos.x += tl.x - newTL.x;
+	pos.y += tl.y - newTL.y;
+	obs_sceneitem_set_pos(item, &pos);
+}
+
+} // namespace
+
 #define LOG_OFFSET_DB 6.0f
 #define LOG_RANGE_DB 96.0f
 /* equals -log10f(LOG_OFFSET_DB) */
@@ -561,6 +640,7 @@ SourceDock::~SourceDock()
 {
 	DisableFilters();
 	DisableProperties();
+	DisableTransform();
 	DisableSceneItems();
 	DisableShowActive();
 	DisableVolMeter();
@@ -726,7 +806,7 @@ void SourceDock::ActiveChanged()
 		const char *scene_name = obs_source_get_name(dsk);
 
 		auto *sn = obs_source_get_name(source);
-		if (strcmp(sn, scene_name) == 0) {
+		if (sn && scene_name && strcmp(sn, scene_name) == 0) {
 			active = ACTIVE_DOWNSTREAM_KEYER;
 		}
 		std::pair<obs_source_t *, int> t = std::pair<obs_source_t *, int>(source, active);
@@ -740,7 +820,7 @@ void SourceDock::ActiveChanged()
 					return;
 
 				auto *sn = obs_source_get_name(m->first);
-				if (strcmp(sn, child_name) == 0) {
+				if (sn && strcmp(sn, child_name) == 0) {
 					m->second = ACTIVE_DOWNSTREAM_KEYER;
 				}
 			},
@@ -752,7 +832,7 @@ void SourceDock::ActiveChanged()
 	if (auto *program = obs_frontend_get_current_scene()) {
 		const char *scene_name = obs_source_get_name(program);
 		auto *sn = obs_source_get_name(source);
-		if (strcmp(sn, scene_name) == 0) {
+		if (sn && scene_name && strcmp(sn, scene_name) == 0) {
 			active = ACTIVE_PROGRAM;
 		}
 		std::pair<obs_source_t *, int> t = std::pair<obs_source_t *, int>(source, active);
@@ -766,7 +846,7 @@ void SourceDock::ActiveChanged()
 					return;
 
 				auto *sn = obs_source_get_name(m->first);
-				if (strcmp(sn, child_name) == 0) {
+				if (sn && strcmp(sn, child_name) == 0) {
 					m->second = ACTIVE_PROGRAM;
 				}
 			},
@@ -1840,13 +1920,25 @@ bool SourceDock::AddSceneItem(obs_scene_t *scene, obs_sceneitem_t *item, void *d
 
 	connect(filters, &QAbstractButton::clicked, openFilters);
 
+	auto transform = new QPushButton();
+	transform->setObjectName(QStringLiteral("sourceTransformButton"));
+	transform->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Maximum);
+	transform->setFixedSize(16, 16);
+	transform->setFlat(true);
+	layout->addWidget(transform, row, 3, Qt::AlignCenter);
+
+	auto openTransform = [item]() {
+		obs_frontend_open_sceneitem_edit_transform(item);
+	};
+	connect(transform, &QAbstractButton::clicked, openTransform);
+
 	auto vis = new VisibilityCheckBox();
 	vis->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Maximum);
 	vis->setFixedSize(16, 16);
 	vis->setChecked(obs_sceneitem_visible(item));
 	vis->setStyleSheet("background: none");
 	vis->setProperty("id", (int)obs_sceneitem_get_id(item));
-	layout->addWidget(vis, row, 3, Qt::AlignCenter);
+	layout->addWidget(vis, row, 4, Qt::AlignCenter);
 
 	auto setItemVisible = [item](bool val) {
 		obs_sceneitem_set_visible(item, val);
@@ -1880,61 +1972,1438 @@ bool SourceDock::SceneItemsEnabled()
 	return sceneItems != nullptr && sceneItems->isVisibleTo(this);
 }
 
-void SourceDock::EnableProperties()
-{
-	if (propertiesButton) {
-		propertiesButton->setVisible(true);
-		return;
+/* -------------------------------------------------------- */
+
+class PropertiesViewAutoHeight : public QObject {
+public:
+	PropertiesViewAutoHeight(OBSPropertiesView *v) : QObject(v), view(v)
+	{
+		view->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+		view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+		if (auto *w = static_cast<QScrollArea *>(view)->widget())
+			w->installEventFilter(this);
+		Sync();
 	}
 
-	propertiesButton = new QPushButton;
-	propertiesButton->setObjectName(QStringLiteral("sourcePropertiesButton"));
-	propertiesButton->setText(QT_UTF8(obs_module_text("Properties")));
-	addWidget(propertiesButton);
-	auto openProps = [this]() {
-		obs_frontend_open_source_properties(source);
-	};
-	connect(propertiesButton, &QAbstractButton::clicked, openProps);
+	void Sync()
+	{
+		auto *w = static_cast<QScrollArea *>(view)->widget();
+		if (!w)
+			return;
+		int h = w->sizeHint().height();
+		if (h <= 0)
+			h = w->minimumSizeHint().height();
+		if (h < 40)
+			h = 40;
+		view->setMinimumHeight(h);
+		view->setMaximumHeight(h);
+	}
+
+protected:
+	bool eventFilter(QObject *, QEvent *e) override
+	{
+		if (e->type() == QEvent::LayoutRequest ||
+		    e->type() == QEvent::Resize) {
+			QMetaObject::invokeMethod(
+				this, [this]() { Sync(); },
+				Qt::QueuedConnection);
+		}
+		return false;
+	}
+
+private:
+	OBSPropertiesView *view;
+};
+
+class FilterCollapsibleSection : public QWidget {
+public:
+	FilterCollapsibleSection(const QString &title, QWidget *body,
+				 QWidget *parent = nullptr)
+		: QWidget(parent), body_(body)
+	{
+		auto *v = new QVBoxLayout(this);
+		v->setContentsMargins(0, 0, 0, 0);
+		v->setSpacing(0);
+
+		headerBar_ = new QWidget(this);
+		headerBar_->setObjectName(QStringLiteral("filterHeaderBar"));
+		headerBar_->setStyleSheet(
+			"QWidget#filterHeaderBar { border: 1px solid #444;"
+			"  background-color: #333; }");
+		auto *headerBar = headerBar_;
+		auto *hl = new QHBoxLayout(headerBar);
+		hl->setContentsMargins(6, 1, 6, 1);
+		hl->setSpacing(6);
+
+		enabled_ = new VisibilityCheckBox();
+		enabled_->setFixedSize(16, 16);
+		enabled_->setChecked(true);
+		enabled_->setStyleSheet("background: none; border: none;");
+		hl->addWidget(enabled_);
+
+		header_ = new QToolButton(headerBar);
+		header_->setText(title);
+		header_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+		header_->setArrowType(Qt::DownArrow);
+		header_->setCheckable(true);
+		header_->setChecked(true);
+		header_->setSizePolicy(QSizePolicy::Expanding,
+				       QSizePolicy::Fixed);
+		header_->setStyleSheet(
+			"QToolButton { text-align: left; padding: 6px;"
+			"  border: none; background-color: transparent;"
+			"  color: #ddd; font-weight: bold; }"
+			"QToolButton:hover { background-color: #3a3a3a; }");
+		hl->addWidget(header_, 1);
+
+		remove_ = new QToolButton(headerBar);
+		remove_->setText(QString::fromUtf8("\xC3\x97"));
+		remove_->setFixedSize(20, 20);
+		remove_->setAutoRaise(true);
+		remove_->setToolTip(QStringLiteral("Remove filter"));
+		remove_->setStyleSheet(
+			"QToolButton { color: #ddd; font-weight: bold;"
+			"  border: none; background-color: transparent; }"
+			"QToolButton:hover { background-color: #663333;"
+			"  color: #fff; border-radius: 3px; }");
+		hl->addWidget(remove_);
+
+		body_->setParent(this);
+		v->addWidget(headerBar);
+		v->addWidget(body_);
+
+		QObject::connect(header_, &QToolButton::toggled, this,
+			[this](bool checked) { setExpanded(checked); });
+	}
+
+	void setExpanded(bool expanded)
+	{
+		QSignalBlocker b(header_);
+		header_->setChecked(expanded);
+		body_->setVisible(expanded);
+		header_->setArrowType(expanded ? Qt::DownArrow
+					       : Qt::RightArrow);
+	}
+
+	bool isExpanded() const { return header_->isChecked(); }
+
+	void setTitle(const QString &title) { header_->setText(title); }
+
+	VisibilityCheckBox *enabledCheckBox() { return enabled_; }
+	QToolButton *removeButton() { return remove_; }
+	QToolButton *headerButton() { return header_; }
+
+	void setSelected(bool sel)
+	{
+		if (selected_ == sel)
+			return;
+		selected_ = sel;
+		headerBar_->setStyleSheet(
+			sel ? "QWidget#filterHeaderBar { border: 1px solid #5b8dee;"
+			      "  background-color: #333; }"
+			    : "QWidget#filterHeaderBar { border: 1px solid #444;"
+			      "  background-color: #333; }");
+	}
+
+private:
+	QWidget *headerBar_ = nullptr;
+	QToolButton *header_ = nullptr;
+	QWidget *body_ = nullptr;
+	VisibilityCheckBox *enabled_ = nullptr;
+	QToolButton *remove_ = nullptr;
+	bool selected_ = false;
+};
+
+static void source_dock_collect_filter(obs_source_t *, obs_source_t *child,
+				       void *param)
+{
+	auto *vec = static_cast<std::vector<obs_source_t *> *>(param);
+	vec->push_back(child);
+}
+
+/* -------------------------------------------------------- */
+
+void SourceDock::EnableProperties()
+{
+	propertiesEnabled_ = true;
+	if (propertiesView) {
+		propertiesView->setVisible(true);
+		return;
+	}
+	if (!source)
+		return;
+
+	OBSDataAutoRelease settings = obs_source_get_settings(source);
+	propertiesView = new OBSPropertiesView(
+		settings.Get(), source.Get(),
+		(PropertiesReloadCallback)obs_source_properties, nullptr,
+		(PropertiesVisualUpdateCb)obs_source_update);
+	propertiesView->setMinimumHeight(100);
+	addWidget(propertiesView);
 }
 
 void SourceDock::DisableProperties()
 {
-	if (!propertiesButton)
+	propertiesEnabled_ = false;
+	if (!propertiesView)
 		return;
-	propertiesButton->setVisible(false);
+	propertiesView->setVisible(false);
 }
 
 bool SourceDock::PropertiesEnabled()
 {
-	return propertiesButton != nullptr && propertiesButton->isVisible();
+	return propertiesEnabled_;
+}
+
+void SourceDock::CreateFiltersWidget()
+{
+	if (filtersPanel)
+		return;
+
+	filtersScroll = new QScrollArea();
+	filtersScroll->setWidgetResizable(true);
+	filtersScroll->setFrameShape(QFrame::NoFrame);
+	filtersContainer = new QWidget();
+	filtersLayout = new QVBoxLayout(filtersContainer);
+	filtersLayout->setContentsMargins(0, 0, 0, 0);
+	filtersLayout->setSpacing(0);
+	filtersLayout->addStretch();
+	filtersScroll->setWidget(filtersContainer);
+
+	auto *toolbar = new QWidget();
+	auto *tbLayout = new QHBoxLayout(toolbar);
+	tbLayout->setContentsMargins(4, 2, 4, 2);
+	tbLayout->setSpacing(2);
+
+	auto makeToolBtn = [](const QString &text, const QString &tip) {
+		auto *b = new QPushButton(text);
+		b->setFixedSize(22, 22);
+		b->setFlat(true);
+		b->setToolTip(tip);
+		b->setStyleSheet(
+			"QPushButton { padding: 0; font-weight: bold;"
+			"  border: 1px solid #444; background-color: #2a2a2a;"
+			"  color: #ddd; border-radius: 3px; }"
+			"QPushButton:hover:enabled { background-color: #3a3a3a; }"
+			"QPushButton:disabled { color: #666; border-color: #333; }");
+		return b;
+	};
+
+	addFilterButton = makeToolBtn(QStringLiteral("+"),
+				      QStringLiteral("Add filter"));
+	connect(addFilterButton, &QPushButton::clicked, this,
+		&SourceDock::ShowAddFilterMenu);
+	tbLayout->addWidget(addFilterButton);
+
+	removeFilterButton = makeToolBtn(QString::fromUtf8("\xE2\x88\x92"),
+					 QStringLiteral("Remove filter"));
+	removeFilterButton->setEnabled(false);
+	connect(removeFilterButton, &QPushButton::clicked, this, [this]() {
+		if (source && selectedFilter)
+			obs_source_filter_remove(source, selectedFilter);
+	});
+	tbLayout->addWidget(removeFilterButton);
+
+	moveFilterUpButton = makeToolBtn(QString::fromUtf8("\xE2\x86\x91"),
+					 QStringLiteral("Move filter up"));
+	moveFilterUpButton->setEnabled(false);
+	connect(moveFilterUpButton, &QPushButton::clicked, this,
+		[this]() { MoveSelectedFilter(true); });
+	tbLayout->addWidget(moveFilterUpButton);
+
+	moveFilterDownButton = makeToolBtn(QString::fromUtf8("\xE2\x86\x93"),
+					   QStringLiteral("Move filter down"));
+	moveFilterDownButton->setEnabled(false);
+	connect(moveFilterDownButton, &QPushButton::clicked, this,
+		[this]() { MoveSelectedFilter(false); });
+	tbLayout->addWidget(moveFilterDownButton);
+
+	tbLayout->addStretch();
+
+	filtersPanel = new QWidget(this);
+	auto *panelLayout = new QVBoxLayout(filtersPanel);
+	panelLayout->setContentsMargins(0, 0, 0, 0);
+	panelLayout->setSpacing(0);
+	panelLayout->addWidget(filtersScroll, 1);
+	panelLayout->addWidget(toolbar);
+	filtersPanel->setMinimumHeight(100);
+
+	addWidget(filtersPanel);
 }
 
 void SourceDock::EnableFilters()
 {
-	if (filtersButton) {
-		filtersButton->setVisible(true);
+	filtersEnabled_ = true;
+	if (filtersPanel) {
+		filtersPanel->setVisible(true);
 		return;
 	}
-	filtersButton = new QPushButton;
-	filtersButton->setObjectName(QStringLiteral("sourceFiltersButton"));
-	filtersButton->setText(QT_UTF8(obs_module_text("Filters")));
-	addWidget(filtersButton);
-	auto openProps = [this]() {
-		obs_frontend_open_source_filters(source);
-	};
-	connect(filtersButton, &QAbstractButton::clicked, openProps);
+	if (!source)
+		return;
+
+	CreateFiltersWidget();
+
+	signal_handler_t *sh = obs_source_get_signal_handler(source);
+	filterAddSig.Connect(sh, "filter_add", OnFilterListChanged, this);
+	filterRemoveSig.Connect(sh, "filter_remove", OnFilterListChanged,
+				this);
+	reorderFiltersSig.Connect(sh, "reorder_filters", OnFilterListChanged,
+				  this);
+
+	RebuildFilterSections();
 }
 
 void SourceDock::DisableFilters()
 {
-	if (!filtersButton)
+	filtersEnabled_ = false;
+	if (!filtersPanel)
 		return;
-	filtersButton->setVisible(false);
+	filtersPanel->setVisible(false);
 }
 
 bool SourceDock::FiltersEnabled()
 {
-	return filtersButton != nullptr && filtersButton->isVisibleTo(this);
+	return filtersEnabled_;
+}
+
+/* -------------------------------------------------------- */
+/* Transform editor                                          */
+/* -------------------------------------------------------- */
+
+void SourceDock::EnableTransform()
+{
+	transformEnabled_ = true;
+	if (transformWidget_) {
+		transformWidget_->setVisible(true);
+		return;
+	}
+	if (!source)
+		return;
+
+	transformWidget_ = new QWidget(this);
+	auto *layout = new QVBoxLayout(transformWidget_);
+	layout->setContentsMargins(8, 8, 8, 8);
+	layout->setSpacing(8);
+
+	/* ---- Toolbar ---- */
+	auto *toolbar = new QWidget();
+	auto *tb = new QGridLayout(toolbar);
+	tb->setContentsMargins(0, 0, 0, 0);
+	tb->setSpacing(2);
+
+	auto makeTBtn = [](const QString &text) {
+		auto *btn = new QPushButton(text);
+		btn->setFlat(true);
+		btn->setStyleSheet(
+			"QPushButton { padding: 5px; font-size: 11px; }"
+			"QPushButton:hover { background-color: #444;"
+			"  border-radius: 3px; }");
+		return btn;
+	};
+
+	int tr = 0;
+	{
+		auto *b = makeTBtn(QStringLiteral("Edit"));
+		b->setToolTip(QStringLiteral("Edit Transform"));
+		QObject::connect(b, &QPushButton::clicked, this, [this]() {
+			if (xformItem_)
+				obs_frontend_open_sceneitem_edit_transform(
+					xformItem_);
+		});
+		tb->addWidget(b, tr, 0);
+	}
+	{
+		auto *b = makeTBtn(QStringLiteral("Copy"));
+		b->setToolTip(QStringLiteral("Copy Transform"));
+		QObject::connect(b, &QPushButton::clicked, this, [this]() {
+			if (!xformItem_)
+				return;
+			obs_sceneitem_get_info2(xformItem_,
+						&copiedXformInfo);
+			obs_sceneitem_get_crop(xformItem_,
+					      &copiedCropInfo);
+			hasCopiedXform = true;
+		});
+		tb->addWidget(b, tr, 1);
+	}
+	{
+		auto *b = makeTBtn(QStringLiteral("Paste"));
+		b->setToolTip(QStringLiteral("Paste Transform"));
+		QObject::connect(b, &QPushButton::clicked, this, [this]() {
+			if (!xformItem_ || !hasCopiedXform)
+				return;
+			obs_sceneitem_defer_update_begin(xformItem_);
+			obs_sceneitem_set_info2(xformItem_,
+					       &copiedXformInfo);
+			obs_sceneitem_set_crop(xformItem_,
+					      &copiedCropInfo);
+			obs_sceneitem_defer_update_end(xformItem_);
+		});
+		tb->addWidget(b, tr, 2);
+	}
+	{
+		auto *b = makeTBtn(QStringLiteral("Reset"));
+		b->setToolTip(QStringLiteral("Reset Transform"));
+		QObject::connect(b, &QPushButton::clicked, this, [this]() {
+			if (!xformItem_)
+				return;
+			obs_transform_info info = {};
+			info.pos.x = 0.0f;
+			info.pos.y = 0.0f;
+			vec2_set(&info.scale, 1.0f, 1.0f);
+			info.rot = 0.0f;
+			info.alignment =
+				OBS_ALIGN_TOP | OBS_ALIGN_LEFT;
+			info.bounds_type = OBS_BOUNDS_NONE;
+			obs_sceneitem_crop crop = {};
+
+			obs_sceneitem_defer_update_begin(xformItem_);
+			obs_sceneitem_set_info2(xformItem_, &info);
+			obs_sceneitem_set_crop(xformItem_, &crop);
+			obs_sceneitem_defer_update_end(xformItem_);
+		});
+		tb->addWidget(b, tr, 3);
+	}
+
+	tr = 1;
+	{
+		auto *b = makeTBtn(QString::fromUtf8("↻ 90\xC2\xB0"));
+		b->setToolTip(QStringLiteral("Rotate 90\xC2\xB0 CW"));
+		QObject::connect(b, &QPushButton::clicked, this, [this]() {
+			if (!xformItem_)
+				return;
+			vec3 tl = XformGetTL(xformItem_);
+			float rot = obs_sceneitem_get_rot(xformItem_) +
+				    90.0f;
+			if (rot >= 360.0f)
+				rot -= 360.0f;
+			obs_sceneitem_set_rot(xformItem_, rot);
+			obs_sceneitem_force_update_transform(
+				xformItem_);
+			XformSetTL(xformItem_, tl);
+		});
+		tb->addWidget(b, tr, 0);
+	}
+	{
+		auto *b = makeTBtn(QString::fromUtf8("↺ 90\xC2\xB0"));
+		b->setToolTip(QStringLiteral("Rotate 90\xC2\xB0 CCW"));
+		QObject::connect(b, &QPushButton::clicked, this, [this]() {
+			if (!xformItem_)
+				return;
+			vec3 tl = XformGetTL(xformItem_);
+			float rot = obs_sceneitem_get_rot(xformItem_) -
+				    90.0f;
+			if (rot <= -360.0f)
+				rot += 360.0f;
+			obs_sceneitem_set_rot(xformItem_, rot);
+			obs_sceneitem_force_update_transform(
+				xformItem_);
+			XformSetTL(xformItem_, tl);
+		});
+		tb->addWidget(b, tr, 1);
+	}
+	{
+		auto *b = makeTBtn(QString::fromUtf8("180\xC2\xB0"));
+		b->setToolTip(QString::fromUtf8("Rotate 180\xC2\xB0"));
+		QObject::connect(b, &QPushButton::clicked, this, [this]() {
+			if (!xformItem_)
+				return;
+			vec3 tl = XformGetTL(xformItem_);
+			float rot = obs_sceneitem_get_rot(xformItem_) +
+				    180.0f;
+			if (rot >= 360.0f)
+				rot -= 360.0f;
+			else if (rot <= -360.0f)
+				rot += 360.0f;
+			obs_sceneitem_set_rot(xformItem_, rot);
+			obs_sceneitem_force_update_transform(
+				xformItem_);
+			XformSetTL(xformItem_, tl);
+		});
+		tb->addWidget(b, tr, 2);
+	}
+	{
+		auto *b = makeTBtn(QStringLiteral("FlipH"));
+		b->setToolTip(QStringLiteral("Flip Horizontal"));
+		QObject::connect(b, &QPushButton::clicked, this, [this]() {
+			if (!xformItem_)
+				return;
+			vec3 tl = XformGetTL(xformItem_);
+			vec2 scale;
+			obs_sceneitem_get_scale(xformItem_, &scale);
+			vec2 mul;
+			vec2_set(&mul, -1.0f, 1.0f);
+			vec2_mul(&scale, &scale, &mul);
+			obs_sceneitem_set_scale(xformItem_, &scale);
+			obs_sceneitem_force_update_transform(
+				xformItem_);
+			XformSetTL(xformItem_, tl);
+		});
+		tb->addWidget(b, tr, 3);
+	}
+	{
+		auto *b = makeTBtn(QStringLiteral("FlipV"));
+		b->setToolTip(QStringLiteral("Flip Vertical"));
+		QObject::connect(b, &QPushButton::clicked, this, [this]() {
+			if (!xformItem_)
+				return;
+			vec3 tl = XformGetTL(xformItem_);
+			vec2 scale;
+			obs_sceneitem_get_scale(xformItem_, &scale);
+			vec2 mul;
+			vec2_set(&mul, 1.0f, -1.0f);
+			vec2_mul(&scale, &scale, &mul);
+			obs_sceneitem_set_scale(xformItem_, &scale);
+			obs_sceneitem_force_update_transform(
+				xformItem_);
+			XformSetTL(xformItem_, tl);
+		});
+		tb->addWidget(b, tr, 4);
+	}
+
+	tr = 2;
+	{
+		auto *b = makeTBtn(QStringLiteral("Fit"));
+		b->setToolTip(QStringLiteral("Fit to Screen"));
+		QObject::connect(b, &QPushButton::clicked, this, [this]() {
+			if (!xformItem_)
+				return;
+			obs_video_info ovi;
+			obs_get_video_info(&ovi);
+			obs_transform_info info;
+			vec2_set(&info.pos, 0.0f, 0.0f);
+			vec2_set(&info.scale, 1.0f, 1.0f);
+			info.alignment =
+				OBS_ALIGN_LEFT | OBS_ALIGN_TOP;
+			info.rot = 0.0f;
+			vec2_set(&info.bounds,
+				 float(ovi.base_width),
+				 float(ovi.base_height));
+			info.bounds_type = OBS_BOUNDS_SCALE_INNER;
+			info.bounds_alignment = OBS_ALIGN_CENTER;
+			info.crop_to_bounds =
+				obs_sceneitem_get_bounds_crop(
+					xformItem_);
+			obs_sceneitem_defer_update_begin(xformItem_);
+			obs_sceneitem_set_info2(xformItem_, &info);
+			obs_sceneitem_defer_update_end(xformItem_);
+		});
+		tb->addWidget(b, tr, 0);
+	}
+	{
+		auto *b = makeTBtn(QStringLiteral("Stretch"));
+		b->setToolTip(QStringLiteral("Stretch to Screen"));
+		QObject::connect(b, &QPushButton::clicked, this,
+				[this]() {
+					if (!xformItem_)
+						return;
+					obs_video_info ovi;
+					obs_get_video_info(&ovi);
+					obs_transform_info info;
+					vec2_set(&info.pos, 0.0f,
+						 0.0f);
+					vec2_set(&info.scale, 1.0f,
+						 1.0f);
+					info.alignment = OBS_ALIGN_LEFT |
+							 OBS_ALIGN_TOP;
+					info.rot = 0.0f;
+					vec2_set(&info.bounds,
+						 float(ovi.base_width),
+						 float(ovi
+							       .base_height));
+					info.bounds_type =
+						OBS_BOUNDS_STRETCH;
+					info.bounds_alignment =
+						OBS_ALIGN_CENTER;
+					info.crop_to_bounds =
+						obs_sceneitem_get_bounds_crop(
+							xformItem_);
+					obs_sceneitem_defer_update_begin(
+						xformItem_);
+					obs_sceneitem_set_info2(
+						xformItem_, &info);
+					obs_sceneitem_defer_update_end(
+						xformItem_);
+				});
+		tb->addWidget(b, tr, 1);
+	}
+	{
+		auto *b = makeTBtn(QStringLiteral("Center"));
+		b->setToolTip(QStringLiteral("Center to Screen"));
+		QObject::connect(b, &QPushButton::clicked, this,
+				[this]() {
+					if (!xformItem_)
+						return;
+					obs_video_info ovi;
+					obs_get_video_info(&ovi);
+					vec3 tl, br;
+					XformGetBox(xformItem_, tl,
+						    br);
+					float cx = (br.x + tl.x) /
+						   2.0f;
+					float cy = (br.y + tl.y) /
+						   2.0f;
+					float scx =
+						float(ovi.base_width) /
+						2.0f;
+					float scy =
+						float(ovi.base_height) /
+						2.0f;
+					vec3 itemTL =
+						XformGetTL(xformItem_);
+					itemTL.x += scx - cx;
+					itemTL.y += scy - cy;
+					XformSetTL(xformItem_, itemTL);
+				});
+		tb->addWidget(b, tr, 2);
+	}
+	{
+		auto *b = makeTBtn(QStringLiteral("CtrV"));
+		b->setToolTip(QStringLiteral("Center Vertically"));
+		QObject::connect(b, &QPushButton::clicked, this,
+				[this]() {
+					if (!xformItem_)
+						return;
+					obs_video_info ovi;
+					obs_get_video_info(&ovi);
+					vec3 tl, br;
+					XformGetBox(xformItem_, tl,
+						    br);
+					float cy = (br.y + tl.y) /
+						   2.0f;
+					float scy =
+						float(ovi.base_height) /
+						2.0f;
+					vec3 itemTL =
+						XformGetTL(xformItem_);
+					itemTL.y += scy - cy;
+					XformSetTL(xformItem_, itemTL);
+				});
+		tb->addWidget(b, tr, 3);
+	}
+	{
+		auto *b = makeTBtn(QStringLiteral("CtrH"));
+		b->setToolTip(QStringLiteral("Center Horizontally"));
+		QObject::connect(b, &QPushButton::clicked, this,
+				[this]() {
+					if (!xformItem_)
+						return;
+					obs_video_info ovi;
+					obs_get_video_info(&ovi);
+					vec3 tl, br;
+					XformGetBox(xformItem_, tl,
+						    br);
+					float cx = (br.x + tl.x) /
+						   2.0f;
+					float scx =
+						float(ovi.base_width) /
+						2.0f;
+					vec3 itemTL =
+						XformGetTL(xformItem_);
+					itemTL.x += scx - cx;
+					XformSetTL(xformItem_, itemTL);
+				});
+		tb->addWidget(b, tr, 4);
+	}
+
+	layout->addWidget(toolbar);
+
+	auto subtitle = [](const QString &text) {
+		auto *l = new QLabel(text);
+		QFont f = l->font();
+		f.setBold(true);
+		l->setFont(f);
+		return l;
+	};
+
+	auto tstr = [](const char *key) {
+		return QString::fromUtf8(obs_frontend_get_locale_string(key));
+	};
+
+	auto makePosSpin = [](double low = -90001.0, double high = 90001.0,
+			      double step = 1.0) {
+		auto *sb = new QDoubleSpinBox();
+		sb->setMinimumWidth(120);
+		sb->setMaximumWidth(120);
+		sb->setRange(low, high);
+		sb->setDecimals(2);
+		sb->setSingleStep(step);
+		sb->setSuffix(QStringLiteral(" px"));
+		return sb;
+	};
+	auto makeIntSpin = []() {
+		auto *sb = new QSpinBox();
+		sb->setMinimumWidth(120);
+		sb->setMaximumWidth(120);
+		sb->setRange(0, 100000);
+		sb->setSuffix(QStringLiteral(" px"));
+		return sb;
+	};
+
+	/* ---- Transform settings ---- */
+	auto *xformFrame = new QFrame();
+	xformFrame->setFrameShape(QFrame::NoFrame);
+	{
+		auto *grid = new QGridLayout(xformFrame);
+		grid->setContentsMargins(0, 0, 0, 0);
+		grid->setHorizontalSpacing(8);
+		grid->setVerticalSpacing(2);
+
+		xformPosX_ = makePosSpin();
+		xformPosY_ = makePosSpin();
+		xformSizeX_ = makePosSpin();
+		xformSizeY_ = makePosSpin();
+
+		xformRot_ = new QDoubleSpinBox();
+		xformRot_->setMinimumWidth(120);
+		xformRot_->setMaximumWidth(120);
+		xformRot_->setRange(-360.0, 360.0);
+		xformRot_->setDecimals(2);
+		xformRot_->setSingleStep(0.1);
+		xformRot_->setSuffix(QString::fromUtf8("\xC2\xB0"));
+
+		xformAlign_ = new AlignmentSelector();
+		xformAlign_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+
+		grid->addWidget(subtitle(tstr("Basic.TransformWindow.Position")),
+				0, 0, 1, 2);
+		grid->addWidget(subtitle(tstr("Basic.TransformWindow.Size")), 0,
+				2, 1, 2);
+		grid->addWidget(subtitle(tstr("Basic.TransformWindow.Rotation")),
+				0, 4);
+		grid->addWidget(subtitle(tstr("Basic.TransformWindow.Alignment")),
+				0, 5);
+
+		grid->addWidget(new QLabel(QStringLiteral("X")), 1, 0,
+				Qt::AlignRight);
+		grid->addWidget(xformPosX_, 1, 1);
+		grid->addWidget(new QLabel(tstr("Basic.TransformWindow.Width")),
+				1, 2, Qt::AlignRight);
+		grid->addWidget(xformSizeX_, 1, 3);
+		grid->addWidget(xformRot_, 1, 4);
+		grid->addWidget(xformAlign_, 1, 5, 2, 1);
+
+		grid->addWidget(new QLabel(QStringLiteral("Y")), 2, 0,
+				Qt::AlignRight);
+		grid->addWidget(xformPosY_, 2, 1);
+		grid->addWidget(new QLabel(tstr("Basic.TransformWindow.Height")),
+				2, 2, Qt::AlignRight);
+		grid->addWidget(xformSizeY_, 2, 3);
+
+		grid->setColumnStretch(6, 1);
+	}
+	layout->addWidget(xformFrame);
+
+	/* ---- Bounds settings ---- */
+	auto *boundsFrame = new QFrame();
+	boundsFrame->setFrameShape(QFrame::NoFrame);
+	{
+		auto *grid = new QGridLayout(boundsFrame);
+		grid->setContentsMargins(0, 0, 0, 0);
+		grid->setHorizontalSpacing(8);
+		grid->setVerticalSpacing(2);
+
+		xformBoundsType_ = new QComboBox();
+		xformBoundsType_->addItem(
+			tstr("Basic.TransformWindow.BoundsType.None"));
+		xformBoundsType_->addItem(
+			tstr("Basic.TransformWindow.BoundsType.Stretch"));
+		xformBoundsType_->addItem(
+			tstr("Basic.TransformWindow.BoundsType.ScaleInner"));
+		xformBoundsType_->addItem(
+			tstr("Basic.TransformWindow.BoundsType.ScaleOuter"));
+		xformBoundsType_->addItem(
+			tstr("Basic.TransformWindow.BoundsType.ScaleToWidth"));
+		xformBoundsType_->addItem(
+			tstr("Basic.TransformWindow.BoundsType.ScaleToHeight"));
+		xformBoundsType_->addItem(
+			tstr("Basic.TransformWindow.BoundsType.MaxOnly"));
+
+		xformBoundsAlign_ = new AlignmentSelector();
+		xformBoundsAlign_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+		xformBoundsAlign_->setEnabled(false);
+
+		xformBoundsX_ = makePosSpin(1.0, 90001.0);
+		xformBoundsY_ = makePosSpin(1.0, 90001.0);
+		xformBoundsX_->setEnabled(false);
+		xformBoundsY_->setEnabled(false);
+
+		xformCropToBounds_ = new QCheckBox(
+			tstr("Basic.TransformWindow.CropToBounds"));
+		xformCropToBounds_->setEnabled(false);
+
+		grid->addWidget(subtitle(tstr("Basic.TransformWindow.Bounds")),
+				0, 0, 1, 3);
+		grid->addWidget(subtitle(tstr("Basic.TransformWindow.Alignment")),
+				0, 3);
+
+		grid->addWidget(xformBoundsType_, 1, 0, 1, 3);
+		grid->addWidget(xformBoundsAlign_, 1, 3, 3, 1);
+
+		grid->addWidget(new QLabel(tstr("Basic.TransformWindow.Width")),
+				2, 0, Qt::AlignRight);
+		grid->addWidget(xformBoundsX_, 2, 1);
+		grid->addWidget(xformCropToBounds_, 2, 2);
+		grid->addWidget(new QLabel(tstr("Basic.TransformWindow.Height")),
+				3, 0, Qt::AlignRight);
+		grid->addWidget(xformBoundsY_, 3, 1);
+
+		grid->setColumnStretch(4, 1);
+	}
+	layout->addWidget(boundsFrame);
+
+	/* ---- Crop settings ---- */
+	auto *cropFrame = new QFrame();
+	cropFrame->setFrameShape(QFrame::NoFrame);
+	{
+		auto *grid = new QGridLayout(cropFrame);
+		grid->setContentsMargins(0, 0, 0, 0);
+		grid->setHorizontalSpacing(8);
+		grid->setVerticalSpacing(2);
+
+		xformCropL_ = makeIntSpin();
+		xformCropR_ = makeIntSpin();
+		xformCropT_ = makeIntSpin();
+		xformCropB_ = makeIntSpin();
+
+		grid->addWidget(subtitle(tstr("Basic.TransformWindow.Crop")), 0,
+				0, 1, 4);
+
+		grid->addWidget(new QLabel(QStringLiteral("Left")), 1, 0,
+				Qt::AlignRight);
+		grid->addWidget(xformCropL_, 1, 1);
+		grid->addWidget(new QLabel(QStringLiteral("Right")), 1, 2,
+				Qt::AlignRight);
+		grid->addWidget(xformCropR_, 1, 3);
+		grid->addWidget(new QLabel(QStringLiteral("Top")), 2, 0,
+				Qt::AlignRight);
+		grid->addWidget(xformCropT_, 2, 1);
+		grid->addWidget(new QLabel(QStringLiteral("Bottom")), 2, 2,
+				Qt::AlignRight);
+		grid->addWidget(xformCropB_, 2, 3);
+
+		grid->setColumnStretch(4, 1);
+	}
+	layout->addWidget(cropFrame);
+
+	layout->addStretch(1);
+
+	addWidget(transformWidget_);
+
+	/* ---- Wire signals ---- */
+	for (QDoubleSpinBox *sb : {xformPosX_, xformPosY_, xformSizeX_,
+				   xformSizeY_, xformRot_, xformBoundsX_,
+				   xformBoundsY_})
+		connect(sb,
+			QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+			this, &SourceDock::ApplyXformFromUI);
+	for (QSpinBox *sb : {xformCropL_, xformCropR_, xformCropT_,
+			     xformCropB_})
+		connect(sb, QOverload<int>::of(&QSpinBox::valueChanged), this,
+			&SourceDock::ApplyCropFromUI);
+	connect(xformAlign_, &AlignmentSelector::currentIndexChanged, this,
+		&SourceDock::XformAlignChanged);
+	connect(xformBoundsAlign_, &AlignmentSelector::currentIndexChanged,
+		this, &SourceDock::ApplyXformFromUI);
+	connect(xformBoundsType_,
+		QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+		&SourceDock::XformBoundsTypeChanged);
+	connect(xformCropToBounds_, &QCheckBox::toggled, this,
+		&SourceDock::ApplyXformFromUI);
+
+	xformTimer_ = new QTimer(this);
+	xformTimer_->setInterval(300);
+	connect(xformTimer_, &QTimer::timeout, this,
+		&SourceDock::CheckXformItem);
+	xformTimer_->start();
+}
+
+void SourceDock::DisableTransform()
+{
+	transformEnabled_ = false;
+	if (xformTimer_) {
+		xformTimer_->stop();
+	}
+	DisconnectXformSignals();
+	if (xformItem_) {
+		obs_sceneitem_release(xformItem_);
+		xformItem_ = nullptr;
+	}
+	if (!transformWidget_)
+		return;
+	transformWidget_->setVisible(false);
+}
+
+bool SourceDock::TransformEnabled()
+{
+	return transformEnabled_;
+}
+
+obs_sceneitem_t *SourceDock::FindXformItem()
+{
+	if (!source)
+		return nullptr;
+	OBSSourceAutoRelease scene_src =
+		obs_frontend_get_current_scene();
+	if (!scene_src)
+		return nullptr;
+	obs_scene_t *scene = obs_scene_from_source(scene_src);
+	if (!scene)
+		return nullptr;
+	struct find_by_source {
+		obs_source_t *target;
+		obs_sceneitem_t *out;
+	};
+	find_by_source ctx{source, nullptr};
+	obs_scene_enum_items(scene,
+		[](obs_scene_t *, obs_sceneitem_t *item, void *param) {
+			auto *c = static_cast<find_by_source *>(param);
+			if (obs_sceneitem_get_source(item) == c->target) {
+				obs_sceneitem_addref(item);
+				c->out = item;
+				return false;
+			}
+			return true;
+		},
+		&ctx);
+	return ctx.out;
+}
+
+void SourceDock::LoadXformFromItem()
+{
+	if (!xformItem_)
+		return;
+
+	obs_transform_info oti;
+	obs_sceneitem_crop crop;
+	obs_sceneitem_get_info2(xformItem_, &oti);
+	obs_sceneitem_get_crop(xformItem_, &crop);
+
+	obs_source_t *src = obs_sceneitem_get_source(xformItem_);
+	uint32_t w = src ? obs_source_get_width(src) : 0;
+	uint32_t h = src ? obs_source_get_height(src) : 0;
+
+	xformIgnoreChange_ = true;
+	SetXformSignalsBlocked(true);
+
+	xformPosX_->setValue(oti.pos.x);
+	xformPosY_->setValue(oti.pos.y);
+	xformRot_->setValue(oti.rot);
+	xformSizeX_->setValue((double)w * oti.scale.x);
+	xformSizeY_->setValue((double)h * oti.scale.y);
+	xformAlign_->setCurrentIndex(xformAlignToIndex(oti.alignment));
+
+	bool validSize = (w != 0 && h != 0);
+	xformSizeX_->setEnabled(validSize);
+	xformSizeY_->setEnabled(validSize);
+
+	xformBoundsType_->setCurrentIndex((int)oti.bounds_type);
+	xformBoundsAlign_->setCurrentIndex(
+		xformAlignToIndex(oti.bounds_alignment));
+	xformBoundsX_->setValue(oti.bounds.x);
+	xformBoundsY_->setValue(oti.bounds.y);
+	xformCropToBounds_->setChecked(oti.crop_to_bounds);
+
+	xformCropL_->setValue((int)crop.left);
+	xformCropR_->setValue((int)crop.right);
+	xformCropT_->setValue((int)crop.top);
+	xformCropB_->setValue((int)crop.bottom);
+
+	{
+		auto type = (obs_bounds_type)oti.bounds_type;
+		bool enable = (type != OBS_BOUNDS_NONE);
+		xformBoundsAlign_->setEnabled(
+			enable && type != OBS_BOUNDS_STRETCH);
+		xformBoundsX_->setEnabled(enable);
+		xformBoundsY_->setEnabled(enable);
+		bool isCover = type == OBS_BOUNDS_SCALE_OUTER ||
+			       type == OBS_BOUNDS_SCALE_TO_WIDTH ||
+			       type == OBS_BOUNDS_SCALE_TO_HEIGHT;
+		xformCropToBounds_->setEnabled(isCover);
+	}
+
+	SetXformSignalsBlocked(false);
+	xformIgnoreChange_ = false;
+}
+
+void SourceDock::ApplyXformFromUI()
+{
+	if (!xformItem_ || xformIgnoreChange_)
+		return;
+
+	obs_source_t *src = obs_sceneitem_get_source(xformItem_);
+	uint32_t w = src ? obs_source_get_width(src) : 0;
+	uint32_t h = src ? obs_source_get_height(src) : 0;
+
+	obs_transform_info oti;
+	obs_sceneitem_get_info2(xformItem_, &oti);
+
+	if (w != 0 && h != 0) {
+		oti.scale.x = float(xformSizeX_->value() / (double)w);
+		oti.scale.y = float(xformSizeY_->value() / (double)h);
+	}
+	oti.pos.x = float(xformPosX_->value());
+	oti.pos.y = float(xformPosY_->value());
+	oti.rot = float(xformRot_->value());
+	oti.alignment = xformAlignMap[xformAlign_->currentIndex()];
+	oti.bounds_type =
+		(obs_bounds_type)xformBoundsType_->currentIndex();
+	oti.bounds_alignment =
+		xformAlignMap[xformBoundsAlign_->currentIndex()];
+	oti.bounds.x = float(xformBoundsX_->value());
+	oti.bounds.y = float(xformBoundsY_->value());
+	oti.crop_to_bounds = xformCropToBounds_->isChecked();
+
+	obs_sceneitem_set_info2(xformItem_, &oti);
+}
+
+void SourceDock::ApplyCropFromUI()
+{
+	if (!xformItem_ || xformIgnoreChange_)
+		return;
+
+	obs_sceneitem_crop crop;
+	crop.left = (uint32_t)xformCropL_->value();
+	crop.right = (uint32_t)xformCropR_->value();
+	crop.top = (uint32_t)xformCropT_->value();
+	crop.bottom = (uint32_t)xformCropB_->value();
+	obs_sceneitem_set_crop(xformItem_, &crop);
+}
+
+void SourceDock::XformBoundsTypeChanged(int index)
+{
+	if (index < 0)
+		return;
+	auto type = (obs_bounds_type)index;
+	bool enable = (type != OBS_BOUNDS_NONE);
+	xformBoundsAlign_->setEnabled(enable &&
+				      type != OBS_BOUNDS_STRETCH);
+	xformBoundsX_->setEnabled(enable);
+	xformBoundsY_->setEnabled(enable);
+	bool isCover = type == OBS_BOUNDS_SCALE_OUTER ||
+		       type == OBS_BOUNDS_SCALE_TO_WIDTH ||
+		       type == OBS_BOUNDS_SCALE_TO_HEIGHT;
+	xformCropToBounds_->setEnabled(isCover);
+	ApplyXformFromUI();
+}
+
+void SourceDock::XformAlignChanged(int index)
+{
+	if (!xformItem_ || xformIgnoreChange_) {
+		ApplyXformFromUI();
+		return;
+	}
+
+	uint32_t newAlign = xformAlignMap[index];
+	{
+		vec2 r;
+		r.x = 0.5f;
+		r.y = 0.5f;
+		if (newAlign & OBS_ALIGN_LEFT)
+			r.x = 0.0f;
+		else if (newAlign & OBS_ALIGN_RIGHT)
+			r.x = 1.0f;
+		if (newAlign & OBS_ALIGN_TOP)
+			r.y = 0.0f;
+		else if (newAlign & OBS_ALIGN_BOTTOM)
+			r.y = 1.0f;
+
+		obs_transform_info oti;
+		obs_sceneitem_crop crop;
+		obs_sceneitem_get_info2(xformItem_, &oti);
+		obs_sceneitem_get_crop(xformItem_, &crop);
+
+		obs_source_t *src =
+			obs_sceneitem_get_source(xformItem_);
+		uint32_t srcW = src ? obs_source_get_width(src) : 0;
+		uint32_t srcH = src ? obs_source_get_height(src) : 0;
+
+		uint32_t widthForFlip = srcW - crop.left - crop.right;
+		uint32_t heightForFlip =
+			srcH - crop.top - crop.bottom;
+		if (oti.bounds_type != OBS_BOUNDS_NONE) {
+			widthForFlip = (uint32_t)oti.bounds.x;
+			heightForFlip = (uint32_t)oti.bounds.y;
+		}
+		{
+			vec2 cur;
+			cur.x = 0.5f;
+			cur.y = 0.5f;
+			if (oti.alignment & OBS_ALIGN_LEFT)
+				cur.x = 0.0f;
+			else if (oti.alignment & OBS_ALIGN_RIGHT)
+				cur.x = 1.0f;
+			if (oti.alignment & OBS_ALIGN_TOP)
+				cur.y = 0.0f;
+			else if (oti.alignment & OBS_ALIGN_BOTTOM)
+				cur.y = 1.0f;
+
+			float shiftX = (cur.x - r.x) *
+				       (float)widthForFlip *
+				       oti.scale.x;
+			float shiftY = (cur.y - r.y) *
+				       (float)heightForFlip *
+				       oti.scale.y;
+
+			xformIgnoreChange_ = true;
+			xformPosX_->setValue(oti.pos.x - shiftX);
+			xformPosY_->setValue(oti.pos.y - shiftY);
+			xformIgnoreChange_ = false;
+		}
+	}
+	ApplyXformFromUI();
+}
+
+void SourceDock::SetXformSignalsBlocked(bool blocked)
+{
+	for (QObject *o : std::initializer_list<QObject *>{
+		     xformPosX_, xformPosY_, xformSizeX_, xformSizeY_,
+		     xformRot_, xformAlign_, xformBoundsType_,
+		     xformBoundsAlign_, xformBoundsX_, xformBoundsY_,
+		     xformCropToBounds_, xformCropL_, xformCropR_,
+		     xformCropT_, xformCropB_})
+		o->blockSignals(blocked);
+}
+
+void SourceDock::ConnectXformSignals(obs_sceneitem_t *item)
+{
+	DisconnectXformSignals();
+	if (!item)
+		return;
+	obs_scene_t *scene = obs_sceneitem_get_scene(item);
+	if (!scene)
+		return;
+	obs_source_t *scene_src = obs_scene_get_source(scene);
+	if (!scene_src)
+		return;
+	signal_handler_t *sh =
+		obs_source_get_signal_handler(scene_src);
+	xformSignal_.Connect(sh, "item_transform",
+			     OnXformItemTransform, this);
+	xformRemovedSignal_.Connect(sh, "item_remove",
+				    OnXformItemRemove, this);
+}
+
+void SourceDock::DisconnectXformSignals()
+{
+	xformSignal_.Disconnect();
+	xformRemovedSignal_.Disconnect();
+}
+
+void SourceDock::OnXformItemTransform(void *data, calldata_t *params)
+{
+	auto *self = static_cast<SourceDock *>(data);
+	obs_sceneitem_t *item =
+		(obs_sceneitem_t *)calldata_ptr(params, "item");
+	QMetaObject::invokeMethod(self, [self, item]() {
+		if (item == self->xformItem_)
+			self->LoadXformFromItem();
+	});
+}
+
+void SourceDock::OnXformItemRemove(void *data, calldata_t *params)
+{
+	auto *self = static_cast<SourceDock *>(data);
+	obs_sceneitem_t *item =
+		(obs_sceneitem_t *)calldata_ptr(params, "item");
+	QMetaObject::invokeMethod(self, [self, item]() {
+		if (item != self->xformItem_)
+			return;
+		obs_sceneitem_release(self->xformItem_);
+		self->xformItem_ = nullptr;
+		self->DisconnectXformSignals();
+		self->LoadXformFromItem();
+	});
+}
+
+void SourceDock::CheckXformItem()
+{
+	if (!transformEnabled_ || !transformWidget_ ||
+	    !transformWidget_->isVisibleTo(this))
+		return;
+
+	obs_sceneitem_t *target = FindXformItem();
+
+	if (target == xformItem_) {
+		if (target)
+			obs_sceneitem_release(target);
+		return;
+	}
+
+	if (xformItem_) {
+		obs_sceneitem_release(xformItem_);
+		xformItem_ = nullptr;
+	}
+	DisconnectXformSignals();
+
+	if (!target)
+		return;
+
+	xformItem_ = target;
+	ConnectXformSignals(target);
+	LoadXformFromItem();
+}
+
+void SourceDock::OnFilterListChanged(void *data, calldata_t *)
+{
+	auto *self = static_cast<SourceDock *>(data);
+	QMetaObject::invokeMethod(self, &SourceDock::RebuildFilterSections);
+}
+
+void SourceDock::ClearFilterSections()
+{
+	for (auto &entry : filterEntries) {
+		if (entry.section) {
+			if (!entry.section->isExpanded())
+				collapsedFilters.insert(entry.filter.Get());
+			else
+				collapsedFilters.erase(entry.filter.Get());
+			filtersLayout->removeWidget(entry.section);
+			entry.section->deleteLater();
+		}
+	}
+	filterEntries.clear();
+}
+
+void SourceDock::RebuildFilterSections()
+{
+	if (!filtersLayout || !source)
+		return;
+
+	ClearFilterSections();
+
+	std::vector<obs_source_t *> filters;
+	obs_source_enum_filters(source, source_dock_collect_filter, &filters);
+
+	int insertAt = 0;
+	for (obs_source_t *f : filters) {
+		FilterEntry entry;
+		entry.filter = OBSSource(f);
+
+		OBSDataAutoRelease settings = obs_source_get_settings(f);
+		entry.view = new OBSPropertiesView(
+			settings.Get(), f,
+			(PropertiesReloadCallback)obs_source_properties,
+			nullptr,
+			(PropertiesVisualUpdateCb)obs_source_update);
+		new PropertiesViewAutoHeight(entry.view);
+
+		const char *fname = obs_source_get_name(f);
+		entry.section = new FilterCollapsibleSection(
+			QString::fromUtf8(fname ? fname : ""), entry.view,
+			filtersContainer);
+		if (collapsedFilters.count(f))
+			entry.section->setExpanded(false);
+		if (selectedFilter.Get() == f)
+			entry.section->setSelected(true);
+		QObject::connect(entry.section->headerButton(),
+			&QAbstractButton::clicked, this,
+			[this, f]() { SelectFilter(f); });
+
+		signal_handler_t *sh = obs_source_get_signal_handler(f);
+		OBSPropertiesView *view = entry.view;
+		FilterCollapsibleSection *section = entry.section;
+
+		auto *enabledBox = entry.section->enabledCheckBox();
+		enabledBox->setChecked(obs_source_enabled(f));
+		QObject::connect(enabledBox, &QAbstractButton::clicked,
+			[f](bool checked) {
+				obs_source_set_enabled(f, checked);
+			});
+
+		auto *removeBtn = entry.section->removeButton();
+		OBSSource parentSrc = source;
+		OBSSource filterSrc = OBSSource(f);
+		QObject::connect(removeBtn, &QToolButton::clicked,
+			[parentSrc, filterSrc]() {
+				obs_source_filter_remove(parentSrc.Get(),
+							 filterSrc.Get());
+			});
+		entry.enableSig.Connect(
+			sh, "enable",
+			[](void *data, calldata_t *params) {
+				auto *box = static_cast<VisibilityCheckBox *>(
+					data);
+				bool enabled =
+					calldata_bool(params, "enabled");
+				QMetaObject::invokeMethod(box,
+					[box, enabled]() {
+						QSignalBlocker b(box);
+						box->setChecked(enabled);
+					});
+			},
+			enabledBox);
+
+		entry.renameSig.Connect(
+			sh, "rename",
+			[](void *data, calldata_t *params) {
+				auto *s = static_cast<
+					FilterCollapsibleSection *>(data);
+				const char *newName =
+					calldata_string(params, "new_name");
+				QString name = QString::fromUtf8(
+					newName ? newName : "");
+				QMetaObject::invokeMethod(s,
+					[s, name]() { s->setTitle(name); });
+			},
+			section);
+		entry.updateSig.Connect(
+			sh, "update_properties",
+			[](void *data, calldata_t *) {
+				auto *v = static_cast<OBSPropertiesView *>(
+					data);
+				QMetaObject::invokeMethod(v,
+					[v]() { v->ReloadProperties(); });
+			},
+			view);
+
+		filtersLayout->insertWidget(insertAt++, entry.section);
+		filterEntries.push_back(std::move(entry));
+	}
+
+	bool found = false;
+	std::set<obs_source_t *> alive;
+	for (auto &e : filterEntries) {
+		alive.insert(e.filter.Get());
+		if (e.filter.Get() == selectedFilter.Get())
+			found = true;
+	}
+	if (!found)
+		selectedFilter = nullptr;
+	for (auto it = collapsedFilters.begin(); it != collapsedFilters.end();) {
+		if (!alive.count(*it))
+			it = collapsedFilters.erase(it);
+		else
+			++it;
+	}
+	UpdateFilterToolbar();
+}
+
+void SourceDock::SelectFilter(obs_source_t *filter)
+{
+	selectedFilter = OBSSource(filter);
+	for (auto &e : filterEntries) {
+		if (e.section)
+			e.section->setSelected(e.filter.Get() == filter);
+	}
+	UpdateFilterToolbar();
+}
+
+void SourceDock::UpdateFilterToolbar()
+{
+	if (!moveFilterUpButton || !moveFilterDownButton ||
+	    !removeFilterButton)
+		return;
+	int idx = -1;
+	for (size_t i = 0; i < filterEntries.size(); ++i) {
+		if (filterEntries[i].filter.Get() == selectedFilter.Get()) {
+			idx = (int)i;
+			break;
+		}
+	}
+	removeFilterButton->setEnabled(idx >= 0);
+	moveFilterUpButton->setEnabled(idx > 0);
+	moveFilterDownButton->setEnabled(
+		idx >= 0 && idx < (int)filterEntries.size() - 1);
+}
+
+void SourceDock::MoveSelectedFilter(bool up)
+{
+	if (!source || !selectedFilter)
+		return;
+	obs_source_filter_set_order(source, selectedFilter,
+		up ? OBS_ORDER_MOVE_UP : OBS_ORDER_MOVE_DOWN);
+}
+
+void SourceDock::ShowAddFilterMenu()
+{
+	if (!source || !addFilterButton)
+		return;
+
+	uint32_t sourceFlags = obs_source_get_output_flags(source);
+	bool audio = (sourceFlags & OBS_SOURCE_AUDIO) != 0;
+	bool audioOnly = (sourceFlags & OBS_SOURCE_VIDEO) == 0;
+	bool asyncSource = (sourceFlags & OBS_SOURCE_ASYNC) != 0;
+
+	auto isCompatible = [&](uint32_t filterFlags, bool async) {
+		bool filterVideo = (filterFlags & OBS_SOURCE_VIDEO) != 0;
+		bool filterAsync = (filterFlags & OBS_SOURCE_ASYNC) != 0;
+		bool filterAudio = (filterFlags & OBS_SOURCE_AUDIO) != 0;
+		if (async && ((audioOnly && filterVideo) ||
+			      (!audio && !asyncSource) ||
+			      (filterAudio && !audio) ||
+			      (!asyncSource && !filterAudio)))
+			return false;
+		return (async && (filterAudio || filterAsync)) ||
+		       (!async && !filterAudio && !filterAsync);
+	};
+
+	struct TypeEntry {
+		QString id;
+		QString name;
+		bool operator<(const TypeEntry &o) const { return name < o.name; }
+	};
+	std::vector<TypeEntry> types;
+	const char *type_str;
+	size_t idx = 0;
+	while (obs_enum_filter_types(idx++, &type_str)) {
+		uint32_t caps = obs_get_source_output_flags(type_str);
+		if (caps & (OBS_SOURCE_DEPRECATED | OBS_SOURCE_CAP_DISABLED |
+			    OBS_SOURCE_CAP_OBSOLETE))
+			continue;
+		if (!isCompatible(caps, true) && !isCompatible(caps, false))
+			continue;
+		const char *display = obs_source_get_display_name(type_str);
+		types.push_back({QString::fromUtf8(type_str),
+				 QString::fromUtf8(display ? display
+							  : type_str)});
+	}
+	std::sort(types.begin(), types.end());
+
+	QMenu menu(this);
+	if (types.empty()) {
+		QAction *empty = menu.addAction(
+			QStringLiteral("No compatible filters"));
+		empty->setEnabled(false);
+	} else {
+		OBSSource parentSrc = source;
+		for (const TypeEntry &t : types) {
+			QAction *act = menu.addAction(t.name);
+			QString typeId = t.id;
+			QString displayName = t.name;
+			QObject::connect(act, &QAction::triggered,
+				[parentSrc, typeId, displayName]() {
+					QByteArray idUtf8 = typeId.toUtf8();
+					QByteArray baseUtf8 =
+						displayName.toUtf8();
+					QString unique = displayName;
+					int n = 2;
+					OBSSourceAutoRelease existing;
+					while ((existing =
+							obs_source_get_filter_by_name(
+								parentSrc.Get(),
+								unique.toUtf8()
+									.constData()))) {
+						unique = QString("%1 %2")
+								 .arg(displayName)
+								 .arg(n++);
+					}
+					OBSSourceAutoRelease filter =
+						obs_source_create(
+							idUtf8.constData(),
+							unique.toUtf8()
+								.constData(),
+							nullptr, nullptr);
+					if (filter)
+						obs_source_filter_add(
+							parentSrc.Get(),
+							filter);
+				});
+		}
+	}
+	QPoint pos = addFilterButton->mapToGlobal(
+		QPoint(0, -menu.sizeHint().height()));
+	menu.exec(pos);
 }
 
 static inline QColor color_from_int(long long val)
@@ -2170,7 +3639,27 @@ void SourceDock::SetSource(const OBSSource source_)
 		signal_handler_disconnect(sh, "volume", OBSVolume, this);
 	}
 
+	int propertiesViewIndex = -1;
+	if (propertiesView) {
+		propertiesViewIndex = indexOf(propertiesView);
+		delete propertiesView;
+		propertiesView = nullptr;
+	}
+
+	if (filtersScroll) {
+		filterAddSig.Disconnect();
+		filterRemoveSig.Disconnect();
+		reorderFiltersSig.Disconnect();
+		ClearFilterSections();
+	}
+
 	source = source_;
+
+	if (xformItem_) {
+		obs_sceneitem_release(xformItem_);
+		xformItem_ = nullptr;
+	}
+	DisconnectXformSignals();
 
 	UpdateVolControls();
 	ActiveChanged();
@@ -2206,6 +3695,35 @@ void SourceDock::SetSource(const OBSSource source_)
 
 	if (preview && preview->isVisibleTo(this))
 		obs_source_inc_showing(source);
+
+	if (propertiesEnabled_) {
+		OBSDataAutoRelease settings = obs_source_get_settings(source);
+		propertiesView = new OBSPropertiesView(
+			settings.Get(), source.Get(),
+			(PropertiesReloadCallback)obs_source_properties, nullptr,
+			(PropertiesVisualUpdateCb)obs_source_update);
+		propertiesView->setMinimumHeight(100);
+		if (propertiesViewIndex >= 0)
+			insertWidget(propertiesViewIndex, propertiesView);
+		else
+			addWidget(propertiesView);
+	}
+
+	if (filtersEnabled_) {
+		CreateFiltersWidget();
+		signal_handler_t *sh = obs_source_get_signal_handler(source);
+		filterAddSig.Connect(sh, "filter_add", OnFilterListChanged, this);
+		filterRemoveSig.Connect(sh, "filter_remove", OnFilterListChanged, this);
+		reorderFiltersSig.Connect(sh, "reorder_filters", OnFilterListChanged, this);
+		RebuildFilterSections();
+	}
+
+	if (transformEnabled_) {
+		if (!transformWidget_)
+			EnableTransform();
+		else
+			CheckXformItem();
+	}
 }
 
 OBSSource SourceDock::GetSource()

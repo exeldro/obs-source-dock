@@ -22,7 +22,7 @@ if(BUILD_OUT_OF_TREE)
   find_package(obs-frontend-api REQUIRED)
   target_link_libraries(${PROJECT_NAME} PRIVATE OBS::obs-frontend-api)
 else()
-  target_link_libraries(${PROJECT_NAME} PRIVATE OBS::frontend-api)
+  target_link_libraries(${PROJECT_NAME} PRIVATE OBS::frontend-api OBS::properties-view)
 endif()
 
 find_package(Qt6 COMPONENTS Widgets Core)
@@ -62,6 +62,7 @@ target_sources(${PROJECT_NAME} PRIVATE
 	media-slider.cpp
 	volume-meter.cpp
 	slider-absoluteset-style.cpp
+	alignment-selector.cpp
 	source-dock.hpp
 	source-dock-settings.hpp
 	qt-display.hpp
@@ -69,6 +70,7 @@ target_sources(${PROJECT_NAME} PRIVATE
 	media-slider.hpp
 	volume-meter.hpp
 	slider-absoluteset-style.hpp
+	alignment-selector.hpp
 	version.h)
 
 if(BUILD_OUT_OF_TREE)
